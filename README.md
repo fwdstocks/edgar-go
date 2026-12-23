@@ -1,6 +1,7 @@
 # edgar-go
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/fwdstocks/edgar-go.svg)](https://pkg.go.dev/github.com/fwdstocks/edgar-go)
+[![CI](https://github.com/fwdstocks/edgar-go/actions/workflows/ci.yml/badge.svg)](https://github.com/fwdstocks/edgar-go/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.22%2B-00ADD8.svg)](https://go.dev/)
 
@@ -172,6 +173,32 @@ _ = primaryXML
 ```
 
 ---
+
+## Repository Structure
+
+```text
+edgar-go/
+├── .github/workflows/ci.yml   # GitHub Actions CI (go vet + race-checked tests)
+├── docs/API.md                # Exact SEC HTTP Request & Go Response format reference
+├── examples/basic/main.go     # Runnable end-to-end example
+├── client.go                  # Rate-limited HTTP client & error types
+├── companyfacts.go            # XBRL CompanyFacts parser & client method
+├── frames.go                  # Cross-company XBRL Frames parser & client method
+├── index.go                   # Quarterly SEC form index parser
+├── recent.go                  # Recent submissions parser
+├── submission.go              # Full submission & PrimaryXML / XBRLInstance helpers
+├── submissions.go             # Company filings & lazy pagination
+├── tickers.go                 # Ticker ↔ CIK & exchange-listed directory
+├── xbrl.go                    # XBRL instance parser wrapper
+├── CONTRIBUTING.md            # Contribution guidelines
+└── SECURITY.md                # Vulnerability reporting & SEC identity privacy
+```
+
+## Request & Response Format
+
+See **[docs/API.md](docs/API.md)** for the full HTTP Request URLs, required headers (`User-Agent`, `Accept-Encoding: gzip`), and Go Response struct definitions across all 6 endpoints (`Company`, `CompanyFacts`, `Frame`, `CompanyTickers`, `Filings`, and `Submission`), and **[examples/basic/main.go](examples/basic/main.go)** for a runnable program.
+
+Also see [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## SEC Rate Limiting & Fair Access
 
