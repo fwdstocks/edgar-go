@@ -2,18 +2,18 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/fwdstocks/edgar-go.svg)](https://pkg.go.dev/github.com/fwdstocks/edgar-go)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Go Version](https://img.shields.io/badge/Go-1.22%2B-00ADD8.svg)](https://go.dev/)
 
-A **lightweight, production-tested Go client for SEC EDGAR** — built and battle-tested in production at [**FwdStocks**](https://fwdstocks.com) to power forward-looking US equity research and SEC-grounded management guidance accountability.
+A **lightweight, production-tested Go client for SEC EDGAR** — built in production at [**FwdStocks**](https://fwdstocks.com) to power forward-looking US equity research and SEC-grounded management guidance accountability across NYSE & NASDAQ.
 
-## Features
+`edgar-go` brings the ergonomics and semantics of Python's `edgartools` to Go: document-order XBRL fact preservation, form-priority sorting, inline-XBRL instance selection, and SEC Fair-Access rate limiting out of the box.
 
-- **Minimal dependencies** — pure Go standard library for HTTP, rate limiting, submissions, companyfacts, frames, and tickers (uses only `polygon-io/xbrl-parser` for XBRL instance parsing).
-- **SEC Fair-Access compliant** — process-wide 10 req/s token bucket shared across `www.sec.gov` and `data.sec.gov`, required `User-Agent` identity header, and exponential backoff with `Retry-After` on HTTP `429` / `503`.
-- **Company Facts (`data.sec.gov/api/xbrl/companyfacts`)** — streaming JSON parser for US-GAAP and IFRS facts across 10-K/10-Q filings.
-- **Company Submissions & Latest Filings** — fetch company metadata, paginated filing history, and exchange-listed CIKs.
-- **Quarterly Form Indexes & Full Submissions** — query filings by form type and date window (`10-K`, `10-Q`, `8-K`, `4`, `13F-HR`, etc.) and extract primary XML / attachments.
-- **XBRL Frames & Instance Parsing** — cross-company period frames (`frames.go`) and XBRL fact extraction (`xbrl.go`).
-- **Ticker ↔ CIK Lookup** — `CompanyTickers` helper for `company_tickers.json`.
+## Why `edgar-go`?
+
+- **SEC Fair-Access compliant by default** — process-wide 10 req/s token bucket shared across `www.sec.gov` and `data.sec.gov`, mandatory `User-Agent` identity header, transparent gzip decompression, and exponential backoff honoring `Retry-After` on HTTP `429` / `503`.
+- **Minimal dependencies** — pure Go standard library for HTTP, rate limiting, submissions, companyfacts, frames, indexes, and tickers (uses only `github.com/polygon-io/xbrl-parser` for XBRL instance XML parsing).
+- **Exact document ordering** — streaming JSON decoders preserve the SEC's exact field and fact order (where Go maps would scramble tie-breaking order in `companyfacts` and market-cap order in `company_tickers.json`).
+- **On-demand pagination** — `Company.LatestFilings` reads recent filings first and transparently fetches older SEC submission pages only when needed.
 
 ## Install
 
@@ -21,13 +21,35 @@ A **lightweight, production-tested Go client for SEC EDGAR** — built and battl
 go get github.com/fwdstocks/edgar-go
 ```
 
-## Quick Start
+## API Overview
+
+| Method / Function | SEC Endpoint | Description |
+|---|---|---|
+| `edgar.New(identity)` | — | Create a rate-limited client with SEC-required `User-Agent` |
+| `c.CompanyTickers(ctx)` | `/files/company_tickers.json` | All ticker ↔ CIK mappings in SEC market-cap order |
+| `c.ExchangeListedCIKs(ctx)` | `/files/company_tickers_exchange.json` | CIKs of exchange-listed issuers (NYSE, NASDAQ, etc.) |
+| `c.Company(ctx, cik)` | `/submissions/CIK{cik}.json` | Company filing index with lazy `LatestFilings(ctx, form, n)` |
+| `c.RecentFilings(ctx, cik)` | `/submissions/CIK{cik}.json` | Recent filings list for a CIK |
+| `c.CompanyFacts(ctx, cik)` | `/api/xbrl/companyfacts/CIK{cik}.json` | Flattened US-GAAP / IFRS / DEI XBRL facts in document order |
+| `c.Frame(ctx, tax, concept, unit, period)` | `/api/xbrl/frames/...` | Cross-company concept values for a single calendar period |
+| `c.Filings(ctx, forms, start, end)` | `/Archives/edgar/full-index/.../form.gz` | Quarterly form index filtered by form & date window |
+| `c.Submission(ctx, cik, accessionNo)` | `/Archives/edgar/data/.../{accn}.txt` | Full submission text with `PrimaryXML()`, `Find()`, `XBRLInstance()` |
+| `edgar.ParseInstance(content)` | — | Parse an XBRL instance document with dimensions & fiscal periods |
+
+---
+
+## Usage Examples
+
+### 1. Initialize Client & Handle Errors
+
+The SEC requires every automated client to declare a descriptive `User-Agent` with a contact email.
 
 ```go
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 
@@ -35,43 +57,139 @@ import (
 )
 
 func main() {
-	// SEC requires a descriptive User-Agent with contact email.
 	client := edgar.New("YourAppName contact@yourdomain.com")
 	ctx := context.Background()
 
-	// 1. Fetch company submissions & latest 10-K filings (Apple CIK: 320193)
-	co, err := client.Company(ctx, 320193)
+	facts, err := client.CompanyFacts(ctx, 320193) // Apple Inc.
+	if errors.Is(err, edgar.ErrNotFound) {
+		fmt.Println("Filer has no XBRL company facts")
+		return
+	}
+	var statusErr *edgar.StatusError
+	if errors.As(err, &statusErr) {
+		log.Fatalf("SEC returned HTTP %d for %s", statusErr.Status, statusErr.URL)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
-	filings, err := co.LatestFilings(ctx, "10-K", 3)
-	if err != nil {
-		log.Fatal(err)
-	}
-	for _, f := range filings {
-		fmt.Printf("%s filed %s (accession %s)\n", f.Form, f.FilingDate.Format("2006-01-02"), f.AccessionNumber)
-	}
-
-	// 2. Fetch SEC XBRL CompanyFacts
-	facts, err := client.CompanyFacts(ctx, 320193)
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("Loaded %s facts for %s\n", facts.EntityName, facts.CIK)
+	fmt.Printf("Loaded %d facts for %s (CIK %d)\n", len(facts.Facts), facts.EntityName, facts.CIK)
 }
 ```
 
-## Built by FwdStocks
+### 2. Ticker ↔ CIK Lookup
 
-`edgar-go` is extracted directly from the production ingestion pipeline behind [**FwdStocks**](https://fwdstocks.com) — a forward-looking US equity research and management guidance accountability platform covering NYSE & NASDAQ equities.
+```go
+tickers, err := client.CompanyTickers(ctx)
+if err != nil {
+	log.Fatal(err)
+}
+for _, t := range tickers[:5] {
+	fmt.Printf("%-6s CIK=%010d  %s\n", t.Ticker, t.CIK, t.Title)
+}
+```
 
-If you are building AI investing workflows in Claude or ChatGPT and want pre-verified SEC 10-K/10-Q guidance track records out of the box, check out the [**FwdStocks MCP Server**](https://fwdstocks.com/mcp).
+### 3. Latest 10-K / 10-Q Filings for a Company
+
+`LatestFilings` automatically pages through older SEC submission archive files if the newest ~1,000 filings don't contain `n` matches.
+
+```go
+co, err := client.Company(ctx, 320193)
+if err != nil {
+	log.Fatal(err)
+}
+filings, err := co.LatestFilings(ctx, "10-K", 3)
+if err != nil {
+	log.Fatal(err)
+}
+for _, f := range filings {
+	fmt.Printf("%s filed %s (accession %s)\n",
+		f.Form, f.FilingDate.Format("2006-01-02"), f.AccessionNo)
+}
+```
+
+### 4. Extract US-GAAP Revenue & Net Income from CompanyFacts
+
+Fact values are preserved as exact `json.Number` strings to avoid floating-point drift.
+
+```go
+facts, err := client.CompanyFacts(ctx, 320193)
+if err != nil {
+	log.Fatal(err)
+}
+for _, f := range facts.Facts {
+	if f.Taxonomy == "us-gaap" && f.Concept == "NetIncomeLoss" && f.Form == "10-K" && f.Unit == "USD" {
+		fmt.Printf("FY%d (%s -> %s): $%s (filed %s)\n",
+			f.FiscalYear, f.Start.Format("2006-01-02"), f.End.Format("2006-01-02"),
+			f.Value, f.Filed.Format("2006-01-02"))
+	}
+}
+```
+
+### 5. Cross-Company XBRL Frames
+
+Fetch one metric across every reporting US issuer in a single request:
+
+```go
+period := edgar.InstantFrame(time.Date(2024, 9, 30, 0, 0, 0, 0, time.UTC)) // "CY2024Q3I"
+rows, err := client.Frame(ctx, "dei", "EntityCommonStockSharesOutstanding", "shares", period)
+if err != nil {
+	log.Fatal(err)
+}
+for _, r := range rows[:5] {
+	fmt.Printf("%s (CIK %d): %.0f shares as of %s\n",
+		r.Entity, r.CIK, r.Value, r.End.Format("2006-01-02"))
+}
+```
+
+### 6. Quarterly Form Index, Full Submissions & XBRL / 13F Parsing
+
+```go
+start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+end := time.Date(2025, 1, 15, 0, 0, 0, 0, time.UTC)
+
+entries, err := client.Filings(ctx, []string{"10-K", "13F-HR"}, start, end)
+if err != nil {
+	log.Fatal(err)
+}
+
+// Download a full submission and extract its XBRL instance (or 13F primary XML)
+sub, err := client.Submission(ctx, entries[0].CIK, entries[0].AccessionNo)
+if err != nil {
+	log.Fatal(err)
+}
+
+if doc, ok := sub.XBRLInstance(); ok {
+	inst, err := edgar.ParseInstance([]byte(doc.Content))
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("Parsed %d XBRL facts from %s\n", len(inst.Facts), doc.Filename)
+}
+
+// For Form 4 / 13F XML filings:
+primaryXML := sub.PrimaryXML()
+_ = primaryXML
+```
+
+---
+
+## SEC Rate Limiting & Fair Access
+
+Every `edgar.Client` shares a single process-wide token bucket capped at **10 requests/second** across both `www.sec.gov` and `data.sec.gov`. If the SEC responds with `429 Too Many Requests` or `503 Service Unavailable`, `edgar-go` automatically retries up to 5 times with exponential backoff (respecting `Retry-After` headers when present) while honoring `context.Context` cancellation.
 
 ## Running Tests
 
 ```bash
 go test -v ./...
 ```
+
+Offline parsers (`ParseCompanyFacts`, `ParseFrame`, `ParseFormIndex`, `ParseRecentFilings`, `ParseSubmission`, `ParseInstance`) are also exported so you can unit-test your own ingestion logic against saved fixtures with zero network calls.
+
+## Built by FwdStocks
+
+`edgar-go` is extracted directly from the production SEC ingestion pipeline powering [**FwdStocks**](https://fwdstocks.com) — a forward-looking US equity research and management guidance accountability platform built for active stock pickers, buy-side analysts, and family offices.
+
+Want pre-verified SEC 10-K/10-Q management guidance track records inside Claude or ChatGPT without building your own ingestion pipeline? Connect directly to the [**FwdStocks MCP Server**](https://fwdstocks.com/mcp).
 
 ## License
 
